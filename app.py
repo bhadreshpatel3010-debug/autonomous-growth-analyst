@@ -1,3 +1,7 @@
+import streamlit as st
+from src import agent_graph as agent_module
+
+
 st.subheader("Ask the Gemini Autonomous Growth Agent")
 question = st.text_input(
     "Ask any natural-language question across your 42M+ events:",
