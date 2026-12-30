@@ -7,27 +7,24 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.graph import StateGraph, START, END
 from utils_db import get_connection
 
-# Load GOOGLE_API_KEY from D:\autonomous-growth-analyst\.env
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 SCHEMA_CONTEXT = """
-DuckDB Tables available in warehouse.duckdb:
-1. raw_events (event_ts TIMESTAMP, event_type VARCHAR ['view','cart','remove_from_cart','purchase'], product_id BIGINT, category_id BIGINT, top_category VARCHAR, category_code VARCHAR, brand VARCHAR, price DOUBLE, user_id BIGINT, user_session VARCHAR)
-2. daily_category_funnel (event_date DATE, top_category VARCHAR, sessions BIGINT, views BIGINT, carts BIGINT, purchases BIGINT, revenue DOUBLE)
+Pre-aggregated DuckDB Tables available in warehouse.duckdb (all fast, <5MB):
+1. daily_category_funnel (event_date DATE, top_category VARCHAR, sessions BIGINT, views BIGINT, carts BIGINT, purchases BIGINT, revenue DOUBLE)
+2. brand_category_summary (top_category VARCHAR, brand VARCHAR, views BIGINT, carts BIGINT, purchases BIGINT, revenue DOUBLE, cart_to_purchase_pct DOUBLE)
 3. category_attribution (top_category VARCHAR, purchases BIGINT, direct_revenue DOUBLE, markov_share DOUBLE, markov_attributed_revenue DOUBLE)
 4. user_rfm_scores (user_id BIGINT, recency_days INT, session_freq BIGINT, total_views BIGINT, total_carts BIGINT, total_purchases BIGINT, historical_spend DOUBLE, churn_label INT, churn_prob DOUBLE, predicted_90d_ltv DOUBLE)
 """
-
 
 def get_gemini_llm() -> ChatGoogleGenerativeAI:
     if not os.getenv("GOOGLE_API_KEY"):
         raise ValueError("GOOGLE_API_KEY missing. Add it to D:\\autonomous-growth-analyst\\.env")
     return ChatGoogleGenerativeAI(
-        model="gemini-3.8-flash",
+        model="gemini-3.5-flash",
         temperature=0.1,
     )
-
 
 class AnalystState(TypedDict):
     question: str
@@ -36,7 +33,6 @@ class AnalystState(TypedDict):
     sql_results: str
     attribution: List[dict]
     final_report: str
-
 
 def detect_funnel_anomalies_node(state: AnalystState) -> dict:
     con = get_connection(read_only=True)
@@ -69,25 +65,21 @@ def detect_funnel_anomalies_node(state: AnalystState) -> dict:
     con.close()
     return {"anomalies": df.to_dict(orient="records")}
 
-
 def gemini_sql_analyst_node(state: AnalystState) -> dict:
-    """Uses Gemini to generate and execute a read-only DuckDB query for the user's question."""
     llm = get_gemini_llm()
     prompt = f"""You are a senior DuckDB data engineer. Write ONE valid, read-only DuckDB SELECT query to answer the user's question.
 {SCHEMA_CONTEXT}
 
 Rules:
 - Return ONLY raw SQL (no markdown fences, no explanations).
-- Only use SELECT or WITH ... SELECT. Never modify data.
-- Always include LIMIT 15 so output stays compact.
-- For fast queries over 42M rows, prefer aggregated tables (daily_category_funnel, category_attribution, user_rfm_scores) unless brand/product/session detail from raw_events is explicitly needed.
+- Only use SELECT or WITH ... SELECT. Never query raw_events.
+- Always include LIMIT 15.
 
 User Question: {state['question']}
 """
     raw_sql = llm.invoke(prompt).content.strip()
     clean_sql = re.sub(r"^```(?:sql)?|```$", "", raw_sql, flags=re.IGNORECASE | re.MULTILINE).strip()
 
-    # Safety guard: block non-read queries
     if not re.match(r"^(SELECT|WITH)\b", clean_sql, flags=re.IGNORECASE):
         return {"generated_sql": clean_sql, "sql_results": "Blocked non-SELECT query."}
 
@@ -102,16 +94,13 @@ User Question: {state['question']}
 
     return {"generated_sql": clean_sql, "sql_results": result_str}
 
-
 def fetch_attribution_node(state: AnalystState) -> dict:
     con = get_connection(read_only=True)
     df = con.execute("SELECT * FROM category_attribution ORDER BY markov_attributed_revenue DESC LIMIT 5").df()
     con.close()
     return {"attribution": df.to_dict(orient="records")}
 
-
 def synthesize_report_node(state: AnalystState) -> dict:
-    """Uses Gemini to synthesize anomalies, SQL findings, and Markov attribution into recommendations."""
     llm = get_gemini_llm()
     prompt = f"""You are an Autonomous Growth Analyst AI advising a VP of Growth & eCommerce.
 Analyze the evidence below and write a crisp, executive-ready diagnosis with concrete next actions.
@@ -137,7 +126,6 @@ Structure your response with:
 """
     response = llm.invoke(prompt)
     return {"final_report": response.content}
-
 
 def build_growth_graph():
     builder = StateGraph(AnalystState)

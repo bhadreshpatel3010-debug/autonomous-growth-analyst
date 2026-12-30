@@ -1,7 +1,6 @@
-# Ignore large datasets and virtual environments
-data/*.csv
+.env
+*.duckdb
+*.duckdb.bak
 *.csv
-*.zip
-.venv/
+data/raw/
 __pycache__/
-
